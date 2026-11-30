@@ -8,6 +8,7 @@
    alleen het deel dat voor die ene speler bedoeld is.
    ══════════════════════════════════════════════════════════════ */
 
+const crypto = require('crypto');
 const db = require('../lib/db');
 const ai = require('../lib/ai');
 const { fallbackCase } = require('../lib/fallback-case');
@@ -82,9 +83,26 @@ function clientInfo(req) {
   };
 }
 
+// Grens per IP: LIMIT_PER_WINDOW controles per kwartier (teller in de kluis, sleutel = hash van het IP).
+// Zonder IP (lokaal testen) geen grens.
+const LIMIT_PER_WINDOW = Number(process.env.DG_LIMIT_PER_KWARTIER || 12);
+async function ipLimit(client) {
+  if (!client?.ip) return;
+  const win = Math.floor(Date.now() / 900000);
+  const key = crypto.createHash('sha256').update('ip:' + client.ip).digest('hex').slice(0, 16);
+  const n = await db.swap(`${db.indexPath()}/limit/${win}/${key}`, v => (Number(v) || 0) < LIMIT_PER_WINDOW ? (Number(v) || 0) + 1 : undefined);
+  if (n === undefined) {
+    console.warn('toegangscode: te veel pogingen', JSON.stringify({ ip: key, win }));
+    need(false, 'Te veel pogingen vanaf dit adres. Wacht een kwartier en probeer het dan opnieuw.', 429);
+  }
+  // oude kwartieren opruimen (één keer per nieuw kwartier is genoeg; fouten negeren)
+  if (n === 1) db.del(`${db.indexPath()}/limit/${win - 2}`).catch(() => {});
+}
+
 async function checkAccess(raw, client) {
   const access = String(raw ?? '').trim().toUpperCase().slice(0, 40);
   need(access, 'Vul je toegangscode in.');
+  await ipLimit(client);
   if (db.MEMORY && !process.env.DG_CODE_API) {          // local testing without ravotters.nl
     need(access === 'TEST-0000', 'Deze toegangscode bestaat niet. Controleer de code uit je mail.', 403);
     return { expiresAt: new Date(Date.now() + 72 * 3600e3).toISOString() };
@@ -100,6 +118,8 @@ async function checkAccess(raw, client) {
   } catch (e) { j = null; }
   need(j && typeof j.valid === 'boolean', 'De toegangscode kon niet gecontroleerd worden. Probeer het zo opnieuw.', 503);
   if (!j.valid) {
+    // log zonder de ingevulde code zelf: alleen reden en een hash van het IP
+    console.warn('toegangscode fout', JSON.stringify({ reden: j.reason || 'onbekend', ip: client?.ip ? crypto.createHash('sha256').update('ip:' + client.ip).digest('hex').slice(0, 8) : null, land: client?.geo?.country || null }));
     need(j.reason !== 'too_many_attempts', 'Te veel foute pogingen. Wacht tien minuten en probeer het dan opnieuw.', 429);
     need(false, j.reason === 'expired'
       ? 'Deze toegangscode is verlopen. Een code werkt 72 uur vanaf het eerste gebruik.'
