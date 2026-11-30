@@ -121,7 +121,14 @@ function mugshot(name, role, size = 'md', label = '') {
 function face(person, size = 'md') {
   if (!person) return '';
   if (person.portrait && /^[a-z0-9-]+$/.test(person.portrait)) {
-    return `<span class="mug mug--${size} mug--foto" aria-hidden="true"><img class="mug__img" src="portraits/${person.portrait}.webp" alt="" decoding="async" onerror="this.parentNode.outerHTML=mugshot(${JSON.stringify(person.name).replace(/"/g, '&quot;')}, ${JSON.stringify(person.role).replace(/"/g, '&quot;')}, '${size}')"></span>`;
+    const attr = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+    return `<span class="mug mug--${size} mug--foto" aria-hidden="true"><img class="mug__img" src="portraits/${person.portrait}.webp" alt="" decoding="async" data-name="${attr(person.name)}" data-role="${attr(person.role)}" data-size="${size}"></span>`;
   }
   return mugshot(person.name, person.role, size);
 }
+
+// Portret laadt niet: getekend silhouet. Eén luisteraar voor de hele pagina in plaats van onerror="..." in de HTML (dat blokkeert de CSP).
+document.addEventListener('error', e => {
+  const img = e.target;
+  if (img.classList && img.classList.contains('mug__img') && img.parentNode) img.parentNode.outerHTML = mugshot(img.dataset.name, img.dataset.role, img.dataset.size);
+}, true);

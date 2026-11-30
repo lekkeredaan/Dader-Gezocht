@@ -3,5 +3,24 @@
   "trailingSlash": false,
   "regions": ["fra1"],
   "functions": { "api/game.js": { "maxDuration": 300 } },
-  "crons": [ { "path": "/api/cleanup", "schedule": "30 4 * * *" } ]
+  "crons": [ { "path": "/api/cleanup", "schedule": "30 4 * * *" } ],
+  "redirects": [
+    { "source": "/lib/:path*", "destination": "/", "permanent": false },
+    { "source": "/dev-server.js", "destination": "/", "permanent": false },
+    { "source": "/database.rules.json", "destination": "/", "permanent": false },
+    { "source": "/firebase.json", "destination": "/", "permanent": false },
+    { "source": "/.firebaserc", "destination": "/", "permanent": false }
+  ],
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        { "key": "X-Content-Type-Options", "value": "nosniff" },
+        { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
+        { "key": "X-Frame-Options", "value": "DENY" },
+        { "key": "Permissions-Policy", "value": "geolocation=(self), camera=(), microphone=(), payment=(), usb=()" },
+        { "key": "Content-Security-Policy", "value": "default-src 'self'; script-src 'self' https://unpkg.com; style-src 'self' 'unsafe-inline' https://unpkg.com https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: https://*.tile.openstreetmap.org; connect-src 'self' https://dader-gezocht-default-rtdb.europe-west1.firebasedatabase.app; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'" }
+      ]
+    }
+  ]
 }

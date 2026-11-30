@@ -173,22 +173,25 @@ const actions = {
   async start(body) {
     const { code, game, vault, isHost } = await load(body);
     need(isHost, 'Alleen de host kan de zaak openen.', 403);
-    const stuck = game.status === 'generating' && Date.now() - (Number(game.genAt) || 0) > STUCK_MS;
+    // zonder starttijd (net omgezet door een ander verzoek) telt het niet als vastgelopen
+    const stuck = game.status === 'generating' && !!Number(game.genAt) && Date.now() - Number(game.genAt) > STUCK_MS;
     need(game.status === 'lobby' || stuck, game.status === 'generating' ? 'Het dossier wordt al samengesteld.' : 'De zaak is al geopend.');
     const pids = Object.keys(game.players || {});
     need(pids.length >= MIN_PLAYERS, `Je hebt minstens ${MIN_PLAYERS} spelers nodig.`);
     need(pids.length <= MAX_PLAYERS, `Maximaal ${MAX_PLAYERS} spelers.`);
-    await db.patch(`games/${code}`, { status: 'generating', genAt: Date.now() });
+    // Twee keer tegelijk openen: maar één verzoek mag de status omzetten (anders twee AI-zaken)
+    const won = await db.swap(`games/${code}/status`, s => (s === 'lobby' || (s === 'generating' && stuck)) ? 'generating' : undefined);
+    need(won, 'Het dossier wordt al samengesteld.');
+    await db.patch(`games/${code}`, { genAt: Date.now() });
 
     const rounds = game.config.rounds;
     let kase = null, why = '';
     try {
       if (!ai.hasAI()) why = 'geen sleutel';
       else {
-        const used = Number(await db.get(`${db.indexPath()}/daily/${today()}`)) || 0;
-        if (used >= MAX_AI_CASES_PER_DAY) why = 'daglimiet';
+        const used = await db.swap(`${db.indexPath()}/daily/${today()}`, v => (Number(v) || 0) < MAX_AI_CASES_PER_DAY ? (Number(v) || 0) + 1 : undefined);
+        if (used === undefined) why = 'daglimiet';
         else {
-          await db.patch(db.indexPath(), { [`daily/${today()}`]: used + 1 }).catch(() => {});
           kase = await ai.generateCase({ n: pids.length, rounds, theme: vault.theme, mode: game.mode });
         }
       }
@@ -305,19 +308,19 @@ const actions = {
     const question = String(body.question ?? '').replace(/\s+/g, ' ').trim().slice(0, 200);
     need(question.length >= 2, 'Typ eerst een vraag.');
     const round = game.round || 0, key = `r${round}`;
-    const asked = Number(vault.asked?.[pid]?.[key]) || 0;
-    need(asked < game.config.questions, 'Je vragen voor deze ronde zijn op.');
     const history = Object.values(vault.chats?.[pid]?.[`w${wid}`] || {});
     // Eerst afschrijven, dan pas antwoorden: dubbel tikken levert geen gratis vraag op
-    await db.put(`${db.vaultPath(code)}/asked/${pid}/${key}`, asked + 1);
+    // Tegelijk verstuurde vragen tellen elk mee: per vraag één AI-aanroep, nooit meer dan de limiet
+    const asked = await db.swap(`${db.vaultPath(code)}/asked/${pid}/${key}`, v => (Number(v) || 0) < game.config.questions ? (Number(v) || 0) + 1 : undefined);
+    need(asked !== undefined, 'Je vragen voor deze ronde zijn op.');
     let answer = '';
     try {
       if (ai.hasAI()) answer = await ai.witnessAnswer(vault.case, witness, history, question);
     } catch (e) { console.error('getuige mislukt:', e.message); }
     if (!answer) answer = ai.scriptedAnswer(witness, history, question);
-    const n = String(history.length).padStart(3, '0');
-    await db.put(`${db.vaultPath(code)}/chats/${pid}/w${wid}/m${n}`, { q: question, a: answer, r: round });
-    return { answer, left: game.config.questions - asked - 1 };
+    // uniek per ronde + vraagnummer (max 5 rondes, 3 vragen), zodat vragen die tegelijk binnenkomen elkaar niet overschrijven
+    await db.put(`${db.vaultPath(code)}/chats/${pid}/w${wid}/m${round}${asked}`, { q: question, a: answer, r: round });
+    return { answer, left: game.config.questions - asked };
   },
 };
 
